@@ -285,7 +285,11 @@ describe('async step ownership', () => {
 
   it('is not kept in memory by what its step left pending', async () => {
     const left: unknown[] = [];
-    const leave = async (): Promise<void> => { left.push(new Promise(pass).then(pass)); };
+    const leave = async (): Promise<void> => {
+      const pending = new Promise(pass);
+      void pending.then(pass);
+      left.push(pending);
+    };
     const attempt = (): [WeakRef<StepRecorder>, Promise<void>] => {
       const steps = new StepRecorder('finished');
       return [new WeakRef(steps), steps.run('resource', 'step', '', leave)];
