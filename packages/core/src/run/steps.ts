@@ -1327,6 +1327,7 @@ export class StepRecorder {
     return this.steps.findLast((step) => isOwnStep(step) && step.kind !== 'step');
   }
 
+  /** This recorder's scope in the running async context. */
   private scope(): StepScope | undefined {
     return scopes.getStore()?.get(this.scopeKey);
   }

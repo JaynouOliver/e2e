@@ -269,22 +269,18 @@ describe('async step ownership', () => {
       await late;
       expect(running.currentStepId).toBe('running:1');
       running.attachArtifact('new');
+      finished.attachArtifact('cleanup');
     }));
     const told = (steps: StepRecorder): unknown => steps.all().map((step) => [step.api, step.parent, step.artifacts]);
-    expect(told(finished)).toEqual([['test.step', undefined, []], ['old', 0, []], ['late', undefined, []]]);
+    expect(told(finished)).toEqual([['test.step', undefined, []], ['old', 0, []], ['late', undefined, ['cleanup']]]);
     expect(told(running)).toEqual([['test.step', undefined, []], ['new', 0, ['new']]]);
   });
 
-  it('keeps a step current in a timer it set, until the step ends', async () => {
+  it('keeps the step a test.step is called in current inside the test.step', async () => {
     const steps = new StepRecorder('attempt');
-    const seen: (string | undefined)[] = [];
-    const fired = deferred();
-    await steps.run('resource', 'step', '', async () => {
-      await new Promise<void>((resolve) => setTimeout(() => { seen.push(steps.currentStepId); resolve(); }, 0));
-      setTimeout(() => { seen.push(steps.currentStepId); fired.resolve(); }, 0);
-    });
-    await fired.promise;
-    expect(seen).toEqual(['attempt:0', undefined]);
+    await steps.run('resource', 'hook', '', () => steps.group('inside the hook', async () => {
+      expect(steps.currentStepId).toBe('attempt:0');
+    }));
   });
 
   it('is not kept in memory by what its step left pending', async () => {
