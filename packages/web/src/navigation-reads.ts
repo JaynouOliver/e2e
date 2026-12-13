@@ -12,13 +12,13 @@ import { isClassified, isNavigationRace, isPwTimeout } from './support.ts';
 
 /**
  * Runs page code that may send the page to another document. When it fails
- * because the page replaced its document under it, the new document is left
- * to load before the failure is thrown, so the step after it does not race
- * that navigation. The failure itself is thrown unchanged.
+ * because the main frame replaced its document under it, the new document is
+ * left to load before the failure is thrown, so the step after it does not
+ * race that navigation. The failure itself is thrown unchanged.
  */
 export async function throughNavigation<T>(page: Page, operation: EngineCall, work: () => Promise<T>): Promise<T> {
   const deadline = new Deadline(operation.timeoutMs);
-  const documents = watchDocuments(page);
+  const documents = watchDocuments(page, 'main');
   try {
     return await work();
   } catch (cause) {

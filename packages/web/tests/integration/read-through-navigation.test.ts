@@ -5,7 +5,7 @@
  * screenshot tests in `screenshot-navigation.test.ts` cover the retry itself:
  * a late navigation event, a race with no new document, and a page that
  * replaces its document during every read. These cover what a caller can
- * choose, what the read throws, and cancellation. The last covers
+ * choose, what the read throws, and cancellation. The last two cover
  * `throughNavigation`, which shares the rule for a replaced document.
  */
 
@@ -169,6 +169,15 @@ describe('readThroughNavigation', () => {
     });
     await expect(readThroughNavigation(page, { ...operation(), signal: controller.signal }, 'read', read, { waitForMainFrameLoad: true })).rejects.toThrow(RACE);
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('throughNavigation lets the new document load before it throws, on a page that holds a frame', async () => {
+    await page.goto(`${origin}/framed`);
+    await expect(throughNavigation(page, operation(), () => page.evaluate(() => {
+      location.href = '/late-load';
+      return new Promise(() => {});
+    }))).rejects.toThrow(/Execution context was destroyed/);
+    expect(await page.title()).toBe('loaded');
   });
 
   it('throughNavigation throws a classified failure without waiting for the new document to load', async () => {
