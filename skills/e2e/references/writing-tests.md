@@ -459,7 +459,8 @@ is synchronous. `toHaveText` compares the whole normalized text,
 order, extra matches allowed.
 
 In `toMatchObject`, use `expect.stringMatching(/^paid$/)` to test a string.
-A bare `/^paid$/` expects a RegExp with the same source and flags.
+A bare `/^paid$/` expects a RegExp with the same source and flags, and a
+`URL` expects a `URL` with the same `href`.
 
 ```ts
 await expect(screen.getByRole('dialog')).not.toBeVisible({ timeout: 10_000 });
