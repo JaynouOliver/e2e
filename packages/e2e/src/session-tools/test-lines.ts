@@ -24,7 +24,6 @@
 import path from 'node:path';
 import type { ToolSet } from 'ai';
 import { z } from 'zod';
-import { describeTarget } from '@e2e-dev/core/lib/agent/actions';
 import type { ExecutorNode, ExecutorObservation, ExecutorObserveOptions, PointHit, ActionContext } from '@e2e-dev/core/lib/agent/executor';
 import { isFailedResult } from '@e2e-dev/core/lib/agent/loop-guards';
 import { typedThroughKeyboard } from '@e2e-dev/core/lib/agent/primitives';
@@ -35,7 +34,7 @@ import { codedMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/er
 import { collapseText } from '@e2e-dev/core/lib/internal/text';
 import { filterExpression, indexExpression } from '@e2e-dev/core/lib/locator/expression';
 import type { RedactedNode } from '@e2e-dev/core/lib/agent/observation';
-import { relocateDescriptor } from '@e2e-dev/core/lib/cache/relocate';
+import { refind } from '@e2e-dev/core/lib/agent/observation-feed';
 import { BUILT_IN_NAMES } from '../collect/built-ins.ts';
 import type { Role } from '@e2e-dev/core/lib/types';
 import { oxcParser, oxcTransform } from '../config/typescript.ts';
@@ -314,8 +313,8 @@ export class SessionTestLines {
    * The node an id names on the newest screen, with its ancestors. An id only
    * an earlier screen listed (an engine that numbers every screen afresh) is
    * found as the step finds it for the action: the node it named on the
-   * newest screen that listed it, if exactly one node on the newest screen
-   * reads like it.
+   * newest screen that listed it, if it read alone there and exactly one node
+   * on the newest screen reads like it (`refound`).
    */
   private listed(id: string): Listed | undefined {
     const screen = this.screen;
@@ -334,18 +333,17 @@ export class SessionTestLines {
   /**
    * The newest screen's entry for what `id` named on the latest earlier
    * screen that listed it, re-found by the rule the step's action uses
-   * (`describeTarget` and `relocateDescriptor`, as `refound` in the
-   * observation feed): role, name, test id, placeholder, and input purpose,
-   * the text only for a node with neither a name nor a test id.
+   * (`refind`, as `refound` in the observation feed): role, name, test id,
+   * placeholder, and input purpose, the text only for a node with neither a
+   * name nor a test id, and only by what told it apart on that earlier screen.
    */
   private refound(id: string, screen: Screen): ScreenEntry | undefined {
     for (let index = this.earlier.length - 1; index >= 0; index -= 1) {
-      const was = this.earlier[index]!.nodes.get(id)?.node;
+      const seenOn = this.earlier[index]!.redacted;
+      const was = seenOn.get(id);
       if (was === undefined) continue;
-      const descriptor = describeTarget(asRedacted(was));
-      if (descriptor === undefined) return undefined;
-      const relocated = relocateDescriptor(descriptor, screen.redacted);
-      return relocated.kind === 'found' ? screen.nodes.get(relocated.id) : undefined;
+      const found = refind(was, seenOn, screen.redacted);
+      return found === undefined ? undefined : screen.nodes.get(found.ref.id);
     }
     return undefined;
   }

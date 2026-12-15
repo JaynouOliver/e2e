@@ -9,7 +9,7 @@
  */
 
 import { diagnosticCall, type SemanticNode } from '../engine/surface.ts';
-import { relocateDescriptor } from '../cache/relocate.ts';
+import { hasTwinsWithoutTestId, relocateDescriptor } from '../cache/relocate.ts';
 import { TestError } from '../internal/errors.ts';
 import { checkObservedLocation } from '../internal/urls.ts';
 import { takesText } from '../internal/roles.ts';
@@ -239,10 +239,11 @@ export class ObservationFeed {
   /**
    * Resolves an executor target against the newest observation. An id the
    * newest observation no longer carries, but a recent one did, is re-found
-   * in the newest one by its descriptor: a turn that batches actions keeps
-   * addressing the screen it saw while each action's own look re-observes,
-   * and an engine that mints ids per observation renumbers the tree between
-   * them. Exactly one match, or the id counts as gone.
+   * in the newest one by its descriptor (`refind`): a turn that batches
+   * actions keeps addressing the screen it saw while each action's own look
+   * re-observes, and an engine that mints ids per observation renumbers the
+   * tree between them. Exactly one match, by a descriptor that told the node
+   * apart on the screen that listed the id, or the id counts as gone.
    */
   resolve(target: ExecutorTarget): Resolved {
     const { id, node, observation } = this.lookup(target);
@@ -280,15 +281,14 @@ export class ObservationFeed {
   }
 
   /**
-   * Re-finds a node that went stale: one fresh capture, then the trace
-   * recorder's own descriptor matching (`cache/relocate.ts`) against it,
-   * exactly one match or nothing. The capture is taken directly rather than
-   * through the queued observe: this runs inside a queued action body, and a
-   * queued observation would wait on its own caller.
+   * Re-finds a node that went stale, as listed on `seenOn`: one fresh
+   * capture, then `refind` against it, exactly one match or nothing. The
+   * capture is taken directly rather than through the queued observe: this
+   * runs inside a queued action body, and a queued observation would wait on
+   * its own caller.
    */
-  async relocate(stale: RedactedNode): Promise<{ node: RedactedNode; observation: SemanticAgentObservation } | undefined> {
-    const descriptor = describeTarget(stale);
-    if (descriptor === undefined) return undefined;
+  async relocate(stale: RedactedNode, seenOn: SemanticAgentObservation): Promise<{ node: RedactedNode; observation: SemanticAgentObservation } | undefined> {
+    if (describeTarget(stale) === undefined) return undefined;
     this.accounting.checkpoint();
     const observation = await instrumentPhase(
       this.runtime,
@@ -298,9 +298,7 @@ export class ObservationFeed {
     );
     this.publish(observation);
     if (observation.kind === 'pixels') return undefined;
-    const relocated = relocateDescriptor(descriptor, observation.nodes);
-    if (relocated.kind !== 'found') return undefined;
-    const node = observation.nodes.get(relocated.id);
+    const node = refind(stale, seenOn.nodes, observation.nodes);
     return node === undefined ? undefined : { node, observation };
   }
 
@@ -499,16 +497,35 @@ export class ObservationFeed {
     recordPolicyEvent(this.runtime.steps, 'vision.pixels', decision, code);
   }
 
-  /** The newest node matching the descriptor of what `id` named in a recent observation, if exactly one. */
+  /** What `refind` finds on the newest screen for what `id` named in the most recent observation that carried it. */
   private refound(id: string, latest: SemanticAgentObservation): RedactedNode | undefined {
-    const earlier = this.lastSeen(id)?.node;
-    if (earlier === undefined) return undefined;
-    const descriptor = describeTarget(earlier);
-    if (descriptor === undefined) return undefined;
-    const relocated = relocateDescriptor(descriptor, latest.nodes);
-    return relocated.kind === 'found' ? latest.nodes.get(relocated.id) : undefined;
+    const seen = this.lastSeen(id);
+    return seen === undefined ? undefined : refind(seen.node, seen.observation.nodes, latest.nodes);
   }
 
+}
+
+/**
+ * The node of `nodes` that `seen`'s descriptor matches alone
+ * (`relocateDescriptor`), when that descriptor told `seen` apart on
+ * `seenOn`, the screen that listed it. One that matched another node there
+ * too re-finds nothing, nor does one only its test id told apart once that
+ * test id is gone: the one node left reading like it is as likely the
+ * other, such as the next row's button of the same name once this row is
+ * gone.
+ */
+export function refind(
+  seen: RedactedNode,
+  seenOn: ReadonlyMap<string, RedactedNode>,
+  nodes: ReadonlyMap<string, RedactedNode>,
+): RedactedNode | undefined {
+  const described = describeTarget(seen);
+  if (described === undefined) return undefined;
+  const descriptor = hasTwinsWithoutTestId(seen, undefined, seenOn) ? { ...described, twinsWithoutTestId: true as const } : described;
+  const there = relocateDescriptor(descriptor, seenOn);
+  if (there.kind !== 'found' || there.id !== seen.ref.id) return undefined;
+  const relocated = relocateDescriptor(descriptor, nodes);
+  return relocated.kind === 'found' ? nodes.get(relocated.id) : undefined;
 }
 
 /** A node whose name or text is what was put into it, not what the screen says. */

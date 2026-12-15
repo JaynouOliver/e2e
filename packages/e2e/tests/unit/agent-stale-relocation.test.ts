@@ -67,6 +67,42 @@ describe('agent action on a stale node', () => {
     expect(fake.performedIds[1]).not.toBe(fake.performedIds[0]);
   });
 
+  it('does not re-find the node as the one left of two buttons that read alike', async () => {
+    // Two rows' Delete buttons; the first row goes before the tap reaches its button.
+    const rows = ['a', 'b'];
+    const performedIds: string[] = [];
+    const engine = defineEngine({
+      name: 'fake',
+      version: '1',
+      platform: 'custom',
+      start: startWith({
+        observe: async () => snapshot(rows.map((id) => ({ ref: { id, revision: '' }, role: 'button', name: 'Delete' }))),
+        actions: { kinds: LOCATOR_ACTION_KINDS },
+        perform: async (ref) => {
+          performedIds.push(ref.id);
+          if (ref.id !== 'a') return;
+          rows.shift();
+          throw new EngineError('NODE_STALE', 'the row was removed', { retryable: true });
+        },
+      }),
+    });
+    let failure: unknown;
+    const executor: StepExecutor = {
+      name: 'test',
+      async runStep(context) {
+        await context.observe();
+        await context.actions.tap({ id: 'a' }).catch((cause: unknown) => {
+          failure = cause;
+        });
+        return { status: 'passed', summary: 'tapped' };
+      },
+    };
+    const { fixtures } = await attemptFixtures(engine, { config: { agents: { default: { executor } } } });
+    await fixtures.agent.act('delete the first row');
+    expect(failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND', cause: { code: 'NODE_STALE' } });
+    expect(performedIds).toEqual(['a']);
+  });
+
   it('neither re-finds the node nor retries when the engine says the action must not repeat', async () => {
     const fake = staleOnce(false);
     const { failure, tappedId } = await tapSave(fake);
