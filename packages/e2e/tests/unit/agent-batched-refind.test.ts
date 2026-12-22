@@ -37,6 +37,7 @@ function listEngine(options: { readonly renumbers: boolean; readonly testIds?: b
     name: 'fake',
     version: '1',
     platform: 'custom',
+    appIdentity: () => 'fake',
     start: startWith({
       observe: async () =>
         snapshot(
@@ -109,6 +110,7 @@ describe('a batched tap whose node the previous tap removed', () => {
       name: 'fake',
       version: '1',
       platform: 'custom',
+      appIdentity: () => 'fake',
       start: startWith({
         observe: async () =>
           snapshot(
@@ -165,6 +167,7 @@ describe('a batched tap whose node the previous tap removed', () => {
       name: 'fake',
       version: '1',
       platform: 'custom',
+      appIdentity: () => 'fake',
       start: startWith({
         observe: async () =>
           snapshot([
@@ -226,6 +229,7 @@ describe('a batched tap whose node the previous tap removed', () => {
       name: 'fake',
       version: '1',
       platform: 'custom',
+      appIdentity: () => 'fake',
       start: startWith({
         observe: async () =>
           snapshot([
