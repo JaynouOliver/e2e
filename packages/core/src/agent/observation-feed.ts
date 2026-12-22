@@ -460,7 +460,10 @@ export function refind(
   const placement: Placement = whole === undefined ? {} : { within: whole };
   const plan = relocationPlan(seen, seenOn, placement);
   if (plan === undefined) return undefined;
-  const node = relocatedNode(plan, seen, seenOn, nodes, placement, true);
+  const { testId } = plan.base;
+  const sharedTestId =
+    testId !== undefined && [...seenOn.values()].some((other) => other.ref.id !== seen.ref.id && other.testId !== undefined && describeTarget(other)?.testId === testId);
+  const node = relocatedNode(plan, seen, seenOn, nodes, placement, !sharedTestId);
   const alone = relocateDescriptor(plan.base, nodes);
   return node !== undefined && alone.kind === 'found' && alone.id === node.ref.id ? node : undefined;
 }

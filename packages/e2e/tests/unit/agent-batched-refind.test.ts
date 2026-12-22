@@ -148,6 +148,47 @@ describe('a batched tap whose node the previous tap removed', () => {
     expect(loopCalls[1]!.toolResults[1]).toMatch(/^tap #?n\d+ failed: LOCATOR_NOT_FOUND: /);
   });
 
+  it('fails rather than tap the next row once its control takes over a test id the target shared', async () => {
+    const rows = ['Alpha', 'Beta'];
+    const tapped: string[] = [];
+    const names = new Map<string, string>();
+    let counter = 0;
+    const ref = (name: string): SemanticNode['ref'] => {
+      const id = `n${String((counter += 1))}`;
+      names.set(id, name);
+      return { id, revision: '' };
+    };
+    const engine = defineEngine({
+      name: 'fake',
+      version: '1',
+      platform: 'custom',
+      start: startWith({
+        observe: async () =>
+          snapshot(
+            rows.map((row) => ({
+              ref: ref(row),
+              role: 'listitem',
+              name: row,
+              children: [
+                { ref: ref(`${row} label`), role: 'text', text: row },
+                { ref: ref(`${row} Remove`), role: 'button', name: 'Remove' },
+                { ref: ref(`${row} action`), role: 'button', name: row === rows[0] ? 'Save' : 'Cancel', testId: 'action' },
+              ],
+            })),
+          ),
+        actions: { kinds: LOCATOR_ACTION_KINDS },
+        perform: async (target) => {
+          const name = names.get(target.id)!;
+          tapped.push(name);
+          if (name.endsWith(' Remove')) rows.splice(rows.indexOf(name.split(' ')[0]!), 1);
+        },
+      }),
+    });
+    await tapBoth({ engine, tapped, rows }, ['Alpha', 'Remove'], ['Alpha', 'Save']);
+    expect(tapped).toEqual(['Alpha Remove']);
+    expect(loopCalls[1]!.toolResults[1]).toMatch(/^tap #?n\d+ failed: LOCATOR_NOT_FOUND: /);
+  });
+
   it('still re-finds a renumbered node its test id told apart', async () => {
     const fake = listEngine({ renumbers: true, testIds: true });
     await tapBoth(fake, ['Beta', 'Done'], ['Alpha', 'Delete']);
