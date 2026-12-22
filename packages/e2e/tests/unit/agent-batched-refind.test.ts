@@ -148,7 +148,10 @@ describe('a batched tap whose node the previous tap removed', () => {
     expect(loopCalls[1]!.toolResults[1]).toMatch(/^tap #?n\d+ failed: LOCATOR_NOT_FOUND: /);
   });
 
-  it('fails rather than tap the next row once its control takes over a test id the target shared', async () => {
+  it.each([
+    { label: 'in rows with a label', toolbar: false },
+    { label: 'in rows with no text of their own', toolbar: true },
+  ])('fails rather than tap the next row once its control takes over a test id the target shared, $label', async ({ toolbar }) => {
     const rows = ['Alpha', 'Beta'];
     const tapped: string[] = [];
     const names = new Map<string, string>();
@@ -164,28 +167,34 @@ describe('a batched tap whose node the previous tap removed', () => {
       platform: 'custom',
       start: startWith({
         observe: async () =>
-          snapshot(
-            rows.map((row) => ({
+          snapshot([
+            ...(toolbar ? [{ ref: ref('Toolbar'), role: 'listitem', name: 'Toolbar', children: [{ ref: ref('Toolbar Remove Alpha'), role: 'button', name: 'Remove Alpha' }] }] : []),
+            ...rows.map((row) => ({
               ref: ref(row),
               role: 'listitem',
               name: row,
               children: [
-                { ref: ref(`${row} label`), role: 'text', text: row },
-                { ref: ref(`${row} Remove`), role: 'button', name: 'Remove' },
+                ...(toolbar
+                  ? []
+                  : [
+                      { ref: ref(`${row} label`), role: 'text', text: row },
+                      { ref: ref(`${row} Remove`), role: 'button', name: 'Remove' },
+                    ]),
                 { ref: ref(`${row} action`), role: 'button', name: row === rows[0] ? 'Save' : 'Cancel', testId: 'action' },
               ],
             })),
-          ),
+          ]),
         actions: { kinds: LOCATOR_ACTION_KINDS },
         perform: async (target) => {
           const name = names.get(target.id)!;
           tapped.push(name);
-          if (name.endsWith(' Remove')) rows.splice(rows.indexOf(name.split(' ')[0]!), 1);
+          if (name.endsWith('Remove') || name.endsWith('Remove Alpha')) rows.splice(rows.indexOf('Alpha'), 1);
         },
       }),
     });
-    await tapBoth({ engine, tapped, rows }, ['Alpha', 'Remove'], ['Alpha', 'Save']);
-    expect(tapped).toEqual(['Alpha Remove']);
+    const remove = toolbar ? (['Toolbar', 'Remove Alpha'] as const) : (['Alpha', 'Remove'] as const);
+    await tapBoth({ engine, tapped, rows }, remove, ['Alpha', 'Save']);
+    expect(tapped).toEqual([toolbar ? 'Toolbar Remove Alpha' : 'Alpha Remove']);
     expect(loopCalls[1]!.toolResults[1]).toMatch(/^tap #?n\d+ failed: LOCATOR_NOT_FOUND: /);
   });
 
