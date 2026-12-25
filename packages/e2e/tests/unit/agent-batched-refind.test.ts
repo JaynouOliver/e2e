@@ -175,7 +175,7 @@ describe('a batched tap whose node the previous tap removed', () => {
             ...rows.map((row) => ({
               ref: ref(row),
               role: 'listitem',
-              name: row,
+              ...(toolbar ? { testId: row } : { name: row }),
               children: [
                 ...(toolbar
                   ? []

@@ -412,7 +412,6 @@ export class ObservationFeed {
     const seen = this.lastSeen(id);
     return seen === undefined ? undefined : refind(seen.node, seen.observation.nodes, latest.nodes);
   }
-
 }
 
 interface RelocationPlan {
