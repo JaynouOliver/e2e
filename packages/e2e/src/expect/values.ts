@@ -1,4 +1,5 @@
 import { types } from 'node:util';
+import type { Tester } from '@vitest/expect';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { currentAttempt } from './attempt.ts';
 import { errorMessage, hasCallerCause, TestError } from '@e2e-dev/core/lib/internal/errors';
@@ -29,6 +30,28 @@ function keylessEquality(actual: unknown, expected: unknown): boolean | undefine
   const { equals, iterableEquality } = vitestExpect();
   if (types.isRegExp(expected) || expected instanceof URL) return equals(actual, expected);
   return isKeylessValue(expected) ? equals(actual, expected, [iterableEquality, arrayBufferEquality]) : undefined;
+}
+
+function enumerableSymbols(value: unknown): symbol[] {
+  if (typeof value !== 'object' || value === null) return [];
+  if (Array.isArray(value) || isError(value) || types.isDate(value)) return [];
+  return Object.getOwnPropertySymbols(value).filter((key) => Object.prototype.propertyIsEnumerable.call(value, key));
+}
+
+function symbolSubsetEquality(): Tester {
+  const open = new Set<unknown>();
+  return (actual: unknown, expected: unknown, testers: Tester[]): boolean | undefined => {
+    const keys = enumerableSymbols(expected);
+    if (keys.length === 0 || open.has(expected)) return undefined;
+    if (typeof actual !== 'object' || actual === null) return false;
+    const { equals } = vitestExpect();
+    open.add(expected);
+    try {
+      return keys.every((key) => key in actual && equals(Reflect.get(actual, key), Reflect.get(expected as object, key), testers)) ? undefined : false;
+    } finally {
+      open.delete(expected);
+    }
+  };
 }
 
 function isKeylessValue(value: unknown): boolean {
@@ -136,7 +159,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     }
     const { equals, iterableEquality, subsetEquality } = vitestExpect();
     this.check(
-      equals(actual, expected, [collectionEquality, iterableEquality, arrayBufferEquality, keylessEquality, subsetEquality]),
+      equals(actual, expected, [collectionEquality, iterableEquality, arrayBufferEquality, keylessEquality, symbolSubsetEquality(), subsetEquality]),
       () => `expected ${format(actual)} to match object ${format(expected)}`,
       () => `expected ${format(actual)} not to match object ${format(expected)}`,
     );
