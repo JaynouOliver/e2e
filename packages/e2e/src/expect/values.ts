@@ -39,17 +39,21 @@ function enumerableSymbols(value: unknown): symbol[] {
 }
 
 function symbolSubsetEquality(): Tester {
-  const open = new Set<unknown>();
+  const open = new Map<object, Set<object>>();
   return (actual: unknown, expected: unknown, testers: Tester[]): boolean | undefined => {
     const keys = enumerableSymbols(expected);
-    if (keys.length === 0 || open.has(expected)) return undefined;
+    if (keys.length === 0) return undefined;
     if (typeof actual !== 'object' || actual === null) return false;
+    const subset = expected as object;
+    const actuals = open.get(subset) ?? new Set<object>();
+    if (actuals.has(actual)) return undefined;
     const { equals } = vitestExpect();
-    open.add(expected);
+    open.set(subset, actuals.add(actual));
     try {
-      return keys.every((key) => key in actual && equals(Reflect.get(actual, key), Reflect.get(expected as object, key), testers)) ? undefined : false;
+      return keys.every((key) => key in actual && equals(Reflect.get(actual, key), Reflect.get(subset, key), testers)) ? undefined : false;
     } finally {
-      open.delete(expected);
+      actuals.delete(actual);
+      if (actuals.size === 0) open.delete(subset);
     }
   };
 }

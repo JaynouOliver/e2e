@@ -246,6 +246,7 @@ describe('value matchers', () => {
     const other: Record<symbol, unknown> = {};
     other[role] = other;
     e2eExpect(loop).toMatchObject(other);
+    e2eExpect({ [role]: {} }).not.toMatchObject(other);
   });
 
   it('toMatchObject compares a keyless Date, boxed number or boolean, URLSearchParams, Headers, FormData, ArrayBuffer or DataView as toEqual does', () => {
