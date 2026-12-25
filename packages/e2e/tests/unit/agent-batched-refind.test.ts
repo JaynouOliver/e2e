@@ -8,7 +8,7 @@ import { snapshot } from '../helpers/snapshot.ts';
 
 runAgentStepsOnFakeTime();
 
-function listEngine(options: { readonly renumbers: boolean; readonly testIds?: boolean; readonly rowKey?: 'name' | 'number' }) {
+function listEngine(options: { readonly renumbers: boolean; readonly testIds?: boolean; readonly rowKey?: 'name' | 'number' | 'none' }) {
   const rows = ['Alpha', 'Beta'];
   const tapped: string[] = [];
   const keys = new Map<string, string>();
@@ -44,8 +44,8 @@ function listEngine(options: { readonly renumbers: boolean; readonly testIds?: b
           rows.map((row) => ({
             ref: { id: idOf(row), revision: '' },
             role: 'listitem',
-            name: row,
-            children: [...(options.rowKey === undefined ? [] : [label(row)]), button(row, 'Done'), button(row, 'Delete')],
+            ...(options.rowKey === 'none' ? { testId: row } : { name: row }),
+            children: [...(options.rowKey === undefined || options.rowKey === 'none' ? [] : [label(row)]), button(row, 'Done'), button(row, 'Delete')],
           })),
         ),
       actions: { kinds: LOCATOR_ACTION_KINDS },
@@ -61,7 +61,7 @@ function listEngine(options: { readonly renumbers: boolean; readonly testIds?: b
 
 function buttonId(listing: string, row: string, name: string): string {
   const lines = listing.split('\n');
-  const start = lines.findIndex((line) => line.includes(`listitem "${row}"`));
+  const start = lines.findIndex((line) => line.includes(`listitem "${row}"`) || line.includes(`testid="${row}"`));
   const line = lines.slice(start).find((candidate) => candidate.includes(`button "${name}"`));
   return /#(\S+)/.exec(line ?? '')![1]!;
 }
@@ -141,7 +141,7 @@ describe('a batched tap whose node the previous tap removed', () => {
 
   it.each([
     { label: 'rows keyed by number', renumbers: true, rowKey: 'number' },
-    { label: 'rows with no key', renumbers: true },
+    { label: 'rows with no key', renumbers: true, rowKey: 'none' },
   ] as const)('fails rather than guess which row is left on a renumbering engine, $label', async (options) => {
     const fake = listEngine(options);
     await tapBoth(fake, ['Beta', 'Done'], ['Alpha', 'Delete']);
@@ -208,8 +208,11 @@ describe('a batched tap whose node the previous tap removed', () => {
     expect(loopCalls).toHaveLength(1);
   });
 
-  it('still re-finds a renumbered node its row told apart', async () => {
-    const fake = listEngine({ renumbers: true, rowKey: 'name' });
+  it.each([
+    { label: 'by its text', rowKey: 'name' },
+    { label: 'by its own name', rowKey: undefined },
+  ] as const)('still re-finds a renumbered node its row told apart $label', async ({ rowKey }) => {
+    const fake = listEngine({ renumbers: true, ...(rowKey === undefined ? {} : { rowKey }) });
     await tapBoth(fake, ['Alpha', 'Done'], ['Beta', 'Done']);
     expect(fake.tapped).toEqual(['Alpha Done', 'Beta Done']);
     expect(loopCalls).toHaveLength(1);

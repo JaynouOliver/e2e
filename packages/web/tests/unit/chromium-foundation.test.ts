@@ -6,11 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
+import { decodeCborMessage, encodeCborMessage } from '../../src/chromium/cdp/cbor.ts';
 import { Connection, pipeTransport, ProtocolError, type Transport } from '../../src/chromium/cdp/connection.ts';
 import { Keyboard, Mouse } from '../../src/chromium/cdp/input.ts';
 import { openCdpSocket } from '../../src/chromium/cdp/socket.ts';
 import { consoleText, exceptionEvent } from '../../src/chromium/console-text.ts';
-import { CLOCK_INIT_SCRIPT, clockControl } from '../../src/chromium/in-page/clock.ts';
+import { clockControl } from '../../src/chromium/in-page/clock.ts';
 import { connectChromium, launchChromium, type LaunchedChromium } from '../../src/chromium/launch.ts';
 import { ChromiumConnection } from '../../src/chromium/shared-browser.ts';
 import { importStorageState } from '../../src/chromium/storage.ts';
@@ -26,12 +27,12 @@ interface Command {
 
 function wire(reply?: (command: Command) => object) {
   const commands: Command[] = [];
-  let receive: (raw: string) => void;
+  let receive: (message: unknown) => void;
   let closed: () => void;
-  const emit = (message: object) => receive(JSON.stringify(message));
+  const emit = (message: object) => receive(message);
   const transport: Transport = {
-    send(raw) {
-      const command: Command = JSON.parse(raw);
+    send(message) {
+      const command: Command = { id: message.id, method: message.method, ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }), params: (message.params ?? {}) as Record<string, unknown> };
       commands.push(command);
       if (reply !== undefined) emit({ id: command.id, ...reply(command) });
     },
@@ -97,44 +98,62 @@ describe('flat CDP sessions', () => {
 });
 
 describe('Chromium debugging pipe', () => {
-  it('reads split UTF-8 characters and multiple frames in one chunk', () => {
+  it('reads split CBOR envelopes, non-ASCII strings, and multiple frames in one chunk', () => {
     const input = new PassThrough();
-    const transport = pipeTransport(input, new PassThrough());
-    const messages: string[] = [];
+    const transport = pipeTransport(input, new PassThrough(), 'cbor');
+    const messages: unknown[] = [];
     transport.onMessage((message) => messages.push(message));
-    const bytes = Buffer.from('"💡"\0{}\0{"id":');
-    input.write(bytes.subarray(0, 3));
+    const first = encodeCborMessage({
+      id: 1,
+      method: 'Runtime.evaluate',
+      params: { expression: '💡\uD800', count: -0, bad: Number.NaN, nested: [{ ['__proto__']: 'own' }] },
+    });
+    const second = encodeCborMessage({ id: 2, method: 'Browser.getVersion', params: {} });
+    const combined = Buffer.concat([first, second]);
+    input.write(combined.subarray(0, 4));
+    input.write(combined.subarray(4, 9));
     expect(messages).toEqual([]);
-    input.write(bytes.subarray(3));
-    input.write('1}\0');
-    expect(messages).toEqual(['"💡"', '{}', '{"id":1}']);
+    input.write(combined.subarray(9));
+    expect(messages).toHaveLength(2);
+    const decoded = messages[0] as { params: { expression: string; count: number; bad: unknown; nested: Record<string, unknown>[] } };
+    expect(decoded.params.expression).toBe('💡\uD800');
+    expect(Object.is(decoded.params.count, 0)).toBe(true);
+    expect(decoded.params.bad).toBeNull();
+    expect(Object.hasOwn(decoded.params.nested[0]!, '__proto__')).toBe(true);
+    expect(decoded.params.nested[0]!['__proto__']).toBe('own');
+    expect(messages[1]).toMatchObject({ id: 2, method: 'Browser.getVersion', params: {} });
     transport.close();
   });
 
+  it('decodes CBOR binary tag 22 payloads as base64 strings', () => {
+    const payload = Buffer.from([0xd6, 0x43, 0x61, 0x62, 0x63]);
+    expect(decodeCborMessage(payload)).toBe('YWJj');
+  });
+
   it('resumes writes in order when the browser drains its pipe', () => {
-    const sent: string[] = [];
+    const sent: Buffer[] = [];
     let release: () => void;
     const output = new Writable({
       highWaterMark: 1,
       write(chunk: Buffer, _encoding, done) {
-        sent.push(chunk.toString());
+        sent.push(chunk);
         release = done;
       },
     });
-    const transport = pipeTransport(new PassThrough(), output);
-    for (const id of [1, 2, 3]) transport.send(String(id));
-    expect(sent).toEqual(['1\0']);
+    const transport = pipeTransport(new PassThrough(), output, 'cbor');
+    for (const id of [1, 2, 3]) transport.send({ id, method: 'Browser.getVersion', params: {} });
+    expect(sent).toHaveLength(1);
     release!();
     release!();
     release!();
-    expect(sent).toEqual(['1\0', '2\0', '3\0']);
+    expect(sent.map((frame) => (decodeCborMessage(frame) as { id: number }).id)).toEqual([1, 2, 3]);
     transport.close();
   });
 
   it.each(['input', 'output'])('rejects pending work once on %s failure', async (side) => {
     const input = new PassThrough();
     const output = new PassThrough();
-    const connection = new Connection(pipeTransport(input, output));
+    const connection = new Connection(pipeTransport(input, output, 'cbor'));
     const closed = vi.fn();
     connection.onClose(closed);
     const pending = connection.root.send('Browser.getVersion');
@@ -144,6 +163,15 @@ describe('Chromium debugging pipe', () => {
     expect(closed).toHaveBeenCalledTimes(1);
   });
 
+  it('closes the connection on a malformed CBOR envelope header', async () => {
+    const input = new PassThrough();
+    const connection = new Connection(pipeTransport(input, new PassThrough(), 'cbor'));
+    const pending = connection.root.send('Browser.getVersion');
+    input.write(Buffer.from('not-cbor'));
+    await expect(pending).rejects.toThrow('connection closed');
+    expect(connection.isClosed()).toBe(true);
+  });
+
   it('launches a local browser on the pipe without a debugging port', async () => {
     const browser = await launchChromium({
       headed: false, chromiumSandbox: false, timeoutMs: 20_000,
@@ -151,7 +179,7 @@ describe('Chromium debugging pipe', () => {
     });
     try {
       const { arguments: args } = await browser.connection.root.send('Browser.getBrowserCommandLine');
-      expect(args).toContain('--remote-debugging-pipe');
+      expect(args).toContain('--remote-debugging-pipe=cbor');
       expect(args.some((arg) => arg.startsWith('--remote-debugging-port'))).toBe(false);
       const disabled = args.filter((arg) => arg.startsWith('--disable-features='));
       expect(disabled).toHaveLength(1);
@@ -244,12 +272,12 @@ describe('shared Chromium browser', () => {
     const pending = new Promise<LaunchedChromium>((resolve) => { release = resolve; });
     const close = vi.fn(async () => connection.close());
     const open = vi.fn((_signal: AbortSignal) => pending);
-    const browser = { connection, version: '1', close, isConnected: () => !connection.isClosed(), onDisconnect: () => () => {} };
+    const browser = { connection, browser: 'chromium' as const, version: '1', close, isConnected: () => !connection.isClosed(), onDisconnect: () => () => {} };
     return { open, close, browser, finish: () => release(browser) };
   }
 
   it('keeps the launch alive when the first caller cancels', async () => {
-    const shared = new ChromiumConnection();
+    const shared = new ChromiumConnection(null);
     const first = new AbortController();
     const { open, finish, browser } = launch();
     const canceled = shared.acquire(open, first.signal);
@@ -265,7 +293,7 @@ describe('shared Chromium browser', () => {
   });
 
   it('shares disposal and waits for a late browser to close, including a close failure', async () => {
-    const shared = new ChromiumConnection();
+    const shared = new ChromiumConnection(null);
     const { open, finish, close } = launch();
     let fail!: (error: Error) => void;
     close.mockReturnValue(new Promise<void>((_, reject) => { fail = reject; }));
@@ -347,6 +375,38 @@ describe('browser connection', () => {
       for (const socket of sockets.clients) socket.terminate();
       sockets.close();
       server.close();
+    }
+  });
+
+  it('tells the browsers apart by the product they answer with, and completes the Safari agent WebKit cuts short', async () => {
+    const short = 'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 (KHTML, like Gecko)';
+    let product = '';
+    let userAgent: string | undefined = short;
+    const sockets = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    sockets.on('connection', (socket) => socket.on('message', (raw) => {
+      const { id }: Command = JSON.parse(raw.toString());
+      socket.send(JSON.stringify({ id, result: { product, userAgent } }));
+    }));
+    await once(sockets, 'listening');
+    try {
+      const { port } = sockets.address() as { port: number };
+      const identified: unknown[] = [];
+      for (product of ['Firefox/161.0.1', 'WebKit/624.1.2', 'HeadlessChrome/159.0.1', 'Lightpanda/1.0']) {
+        const browser = await connectChromium({ endpoint: `ws://127.0.0.1:${port}/browser` }, { timeoutMs: 3_000 });
+        identified.push([browser.browser, browser.version, browser.userAgent]);
+        await browser.close();
+      }
+      expect(identified).toEqual([
+        ['firefox', '161.0.1', undefined], ['webkit', '624.1.2', `${short} Version/26.0 Safari/605.1.15`], ['chromium', '159.0.1', undefined], ['chromium', '1.0', undefined],
+      ]);
+      for ([product, userAgent] of [['WebKit/624.1.2', `${short} Version/18.0 Safari/605.1.15`], ['WebKit/624.1.2', undefined]] as const) {
+        const browser = await connectChromium({ endpoint: `ws://127.0.0.1:${port}/browser` }, { timeoutMs: 3_000 });
+        expect(browser.userAgent).toBeUndefined();
+        await browser.close();
+      }
+    } finally {
+      for (const socket of sockets.clients) socket.terminate();
+      sockets.close();
     }
   });
 
@@ -444,6 +504,9 @@ describe('CDP input', () => {
     expect(keys).toContainEqual(expect.objectContaining({ code: 'KeyA', modifiers: process.platform === 'darwin' ? 4 : 2, text: '' }));
     expect(keys).toContainEqual(expect.objectContaining({ code: 'Equal', text: '+' }));
     expect(keys).toContainEqual(expect.objectContaining({ code: '', text: '😀' }));
+    const chordStart = commands.length;
+    await keyboard.press('++ArrowRight');
+    expect(commands.slice(chordStart).map(({ params }) => `${String(params.type)} ${String(params.key)}`)).toEqual(['keyDown +', 'rawKeyDown ArrowRight', 'keyUp ArrowRight', 'keyUp +']);
     await keyboard.type('a💡');
     expect(commands.at(-1)).toMatchObject({ method: 'Input.insertText', params: { text: '💡' } });
   });
@@ -524,7 +587,7 @@ describe('CDP input', () => {
 function clockPage(now: () => number = () => 0) {
   const context = createContext({ MessageChannel, setTimeout, clearTimeout, requestAnimationFrame: setTimeout, cancelAnimationFrame: clearTimeout, performance: { now } });
   const read = (expression: string): unknown => runInContext(expression, context);
-  read(`globalThis.window = globalThis; ${CLOCK_INIT_SCRIPT}`);
+  read(`globalThis.window = globalThis; (${clockControl.toString()})();`);
   const apply = (method: string, ms: number) => read(`(${clockControl.toString()})(${JSON.stringify({ method, ms })})`);
   return { read, apply };
 }

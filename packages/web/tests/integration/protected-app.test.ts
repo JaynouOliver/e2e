@@ -152,6 +152,21 @@ describe('app.headers and app.basicAuth', () => {
     }
   });
 
+  it('keeps the challenge\'s cookie when route.fetch answers it, so the retry carries the cookie', async () => {
+    await withContext({}, app, async (context) => {
+      const driver = driverOf(context.handle);
+      let retried: string | undefined;
+      await driver.route('**/protected', async (route) => {
+        const upstream = await route.fetch();
+        retried = upstream.headers['x-fixture-cookie'];
+        await route.fulfill({ status: upstream.status, headers: { 'content-type': 'text/html' }, body: await upstream.body() });
+      });
+      expect(await headingAt(context, `${app.url}/protected`)).toBe('Protected');
+      expect(retried).toBe('affinity=blue');
+      expect((await driver.cookies()).map(({ name, value }) => `${name}=${value}`)).toEqual(['affinity=blue']);
+    }, PROTECTED_CREDENTIAL);
+  });
+
   it('answers a challenge from an origin credentialOrigins lists, and no other', async () => {
     await withContext({ credentialOrigins: [otherPort] }, app, async (context) => {
       expect(await headingAt(context, `${app.url}/protected`)).toBe('Protected');
@@ -172,13 +187,13 @@ describe('app.headers and app.basicAuth', () => {
   });
 
   it('reports the configured user agent to the page, after a context reset too', async () => {
-    await withContext({ userAgent: 'Mozilla/5.0 e2e-probe playwright' }, app, async (context) => {
+    await withContext({ userAgent: 'Mozilla/5.0 e2e-probe agent' }, app, async (context) => {
       await context.handle.navigate({ url: app.url }, operation());
       const userAgent = async () => (await testPage(context.handle)).evaluate(() => navigator.userAgent);
-      expect(await userAgent()).toBe('Mozilla/5.0 e2e-probe playwright');
+      expect(await userAgent()).toBe('Mozilla/5.0 e2e-probe agent');
       await context.handle.reset(operation());
       await context.handle.navigate({ url: app.url }, operation());
-      expect(await userAgent()).toBe('Mozilla/5.0 e2e-probe playwright');
+      expect(await userAgent()).toBe('Mozilla/5.0 e2e-probe agent');
     });
   });
 

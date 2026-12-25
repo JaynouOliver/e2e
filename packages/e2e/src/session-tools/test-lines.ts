@@ -707,17 +707,17 @@ function pointCode(point: ViewportPoint): string {
 function indexScreen(root: ExecutorNode): Screen {
   const nodes = new Map<string, ScreenEntry>();
   const redacted = new Map<string, RedactedNode>();
-  const walk = (node: ExecutorNode, parent: string | undefined): void => {
+  const walk = (node: ExecutorNode, branded: RedactedNode, parent: string | undefined): void => {
     nodes.set(node.id, { node, parent });
-    redacted.set(node.id, asRedacted(node));
-    for (const child of node.children ?? []) walk(child, node.id);
+    redacted.set(node.id, branded);
+    node.children?.forEach((child, index) => walk(child, branded.children![index]!, node.id));
   };
-  walk(root, undefined);
+  walk(root, asRedacted(root), undefined);
   return { nodes, redacted };
 }
 
 function asRedacted(node: ExecutorNode): RedactedNode {
-  const children = node.children?.map((child) => ({ ...child, ref: { id: child.id, revision: '' } }));
+  const children = node.children?.map(asRedacted);
   // oxlint-disable-next-line e2e/no-chained-type-assertions -- mints the phantom REDACTED brand for a node the listing already redacted, as `redactNode` does
   return { ...node, ref: { id: node.id, revision: '' }, ...(children === undefined ? {} : { children }) } as unknown as RedactedNode;
 }

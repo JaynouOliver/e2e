@@ -54,6 +54,7 @@ import {
   type StepExecutor,
   type StepExecutorContext,
   type StepVerdict,
+  type ReplayCheck,
   type StepTurn,
   type StoredArtifact,
   type StoredArtifactLink,
@@ -673,6 +674,9 @@ executorContext.attempt.titlePath satisfies readonly string[];
 'back' satisfies ExecutorVerb;
 // @ts-expect-error a verb is one of the action grammar's names
 'fly' satisfies ExecutorVerb;
+executorContext.step.inputParams satisfies readonly string[] | undefined;
+void (executorContext.actions.type({ id: 'n1' }, 'Daily') satisfies Promise<void>);
+void (executorContext.actions.typeParam({ id: 'n1' }, '/name') satisfies Promise<'filled' | 'keyboard'>);
 void (executorContext.actions.hoverAt(point) satisfies Promise<PointTapResult>);
 void (executorContext.actions.check({ id: 'n1' }, true) satisfies Promise<void>);
 void (executorContext.actions.drag({ id: 'n1' }, { id: 'n2' }) satisfies Promise<void>);
@@ -787,6 +791,12 @@ void expect(screen.getByRole('button')).toHaveScreenshot({ clip: { x: 0, y: 0, w
 void expect(screen).toHaveScreenshot({ animations: 'disabled' });
 // @ts-expect-error masks are locators, not selectors
 void expect(screen).toHaveScreenshot({ mask: ['#clock'] });
+void (expect(screen).toHaveScreenshot({ clip: { x: 0, y: 0, width: 200, height: 100 }, mask: [screen.getByTestId('clock')], maskRegions: [{ x: 10, y: 10, width: 20, height: 20 }] }) satisfies Promise<void>);
+void (expect(screen.getByRole('button')).toHaveScreenshot({ maskRegions: [] }) satisfies Promise<void>);
+// @ts-expect-error a mask region is a rectangle in CSS pixels
+void expect(screen).toHaveScreenshot({ maskRegions: [{ x: 0, y: 0 }] });
+// @ts-expect-error mask regions are rectangles, not locators
+void expect(screen).toHaveScreenshot({ maskRegions: [screen.getByTestId('clock')] });
 // @ts-expect-error screen is not a locator
 void expect(screen).toBeVisible();
 screen.getByRole('button', { name: 'Save', visible: true });
@@ -2973,6 +2983,9 @@ createGrammarTools(executorContext, { onActionFailed: () => undefined });
 const conclusion = createVerdictTool();
 ({ complete_step: conclusion.tool }) satisfies ToolSet;
 conclusion.verdict() satisfies StepVerdict | undefined;
+const recorder = createVerdictTool('act', { checks: executorContext.recordChecks ?? false });
+recorder.verdict()?.verify satisfies readonly ReplayCheck[] | undefined;
+executorContext.verifyOnly satisfies boolean | undefined;
 VERDICT_RULES satisfies string;
 declare const thrown: unknown;
 if (isRuntimeHardStop(thrown)) thrown.code satisfies string;

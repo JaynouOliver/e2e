@@ -80,7 +80,7 @@ async function harness(options: {
   const ok = async (): Promise<void> => undefined;
   const actions: ExecutorActions = {
     ...base.actions,
-    tap: ok, doubleTap: ok, longPress: ok, secondaryTap: ok, hover: ok, type: ok, typeSecret: ok, press: ok, select: ok,
+    tap: ok, doubleTap: ok, longPress: ok, secondaryTap: ok, hover: ok, type: ok, typeParam: async () => 'filled', typeSecret: ok, press: ok, select: ok,
     check: ok, drag: ok, scrollTo: ok, scrollUntil: ok, upload: ok, scroll: ok, navigate: ok, back: ok, typeText: ok, pressKey: ok,
     dismissKeyboard: ok, resize: ok,
     ...options.actions,
@@ -178,7 +178,7 @@ describe('SessionTestLines', () => {
   it('answers every grammar action that acts, the point tools among them, so a new verb needs a line or a reason', async () => {
     const observe = async () => ({ revision: 'r', text: '', truncated: false, viewport: { width: 1, height: 1 } });
     const tools = Object.assign({}, ...wholeVocabularyContexts().map((context) => createGrammarTools({ ...context, observe }))) as ToolSet;
-    expect(new Set(Object.keys(tools))).toEqual(GRAMMAR_TOOL_NAMES);
+    expect(new Set(Object.keys(tools))).toEqual(new Set([...GRAMMAR_TOOL_NAMES].filter((name) => name !== 'type_param')));
     const wrapped = new SessionTestLines({ query: locateQuery, resolve: async () => [], redact: (text) => text }).wrap(tools);
     expect(Object.keys(tools).filter((name) => wrapped[name] === tools[name]).toSorted()).toEqual(['observe', 'screenshot']);
   });
@@ -547,6 +547,18 @@ describe('SessionTestLines', () => {
     expect(noteOf(await session.run('tap', { target: 'n2' }))).toBe('No test line: #n2 is not on the newest screen.');
   });
 
+  it('finds an earlier id in a row whose title sits inside another node', async () => {
+    const row = (id: string, button: Fake): Fake => ({
+      id, role: 'listitem', y: 40,
+      children: [{ id: `${id}-cell`, y: 40, children: [{ id: `${id}-title`, role: 'text', text: 'Alpha', y: 40 }] }, button],
+    });
+    const renumbered: Fake = { ...save, id: 'n9' };
+    const session = await harness({ screen: [row('n1', save)], matches: { 'getByRole("button", name: "Save")': [renumbered] } });
+    session.show([row('n8', renumbered)]);
+    await session.context.observe();
+    expect(noteOf(await session.run('tap', { target: 'n2' }))).toBe('Test line: await screen.getByRole("button", "Save").tap();');
+  });
+
   it('does not re-find an earlier id as the one left of two nodes that read alike, as the step does not', async () => {
     const first: Fake = { id: 'n3', role: 'button', name: 'Delete', y: 40 };
     const second: Fake = { id: 'n4', role: 'button', name: 'Delete', y: 80 };
@@ -589,7 +601,7 @@ describe('SessionTestLines', () => {
     const swipeAt: ExecutorActions['swipeAt'] = async (from, to) => ({ from, to, summary: 'Swiped.' });
     const pointActions = { hitTest, tapAt, hoverAt, dragAt, swipeAt };
     const matches = { 'getByRole("button", name: "Save")': [save], 'getByRole("textbox", name: "Notes")': [notes], 'getByRole("combobox", name: "Plan")': [plan] };
-    const byId = (Object.keys(fakeExecutorContext().context.actions) as ExecutorVerb[]).filter((verb) => verb !== 'tapAt' && verb !== 'hoverAt' && verb !== 'dragAt' && verb !== 'swipeAt');
+    const byId = [...fakeExecutorContext().context.target.verbs].filter((verb) => verb !== 'tapAt' && verb !== 'hoverAt' && verb !== 'dragAt' && verb !== 'swipeAt');
 
     it.each(['type', 'type_at'])('records ordinary text but omits credential usernames in nested frames with %s', async (tool) => {
       const field = { ...notes, framePath: ['#outer', '#login'] };

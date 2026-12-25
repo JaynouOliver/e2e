@@ -1,6 +1,7 @@
 import type { Readable, Writable } from 'node:stream';
 import { debuglog } from 'node:util';
 import type { ProtocolMapping } from 'devtools-protocol/types/protocol-mapping.js';
+import { cborEnvelopeSize, decodeCborMessage, encodeCborMessage, type CborMessage } from './cbor.ts';
 
 const debugCdp = debuglog('e2e:cdp');
 
@@ -20,36 +21,83 @@ export class ProtocolError extends Error {
 }
 
 export interface Transport {
-  send(message: string): void;
-  onMessage(handler: (message: string) => void): void;
+  send(message: CborMessage): void;
+  onMessage(handler: (message: unknown) => void): void;
   onClose(handler: () => void): void;
   close(): void;
 }
 
-export function pipeTransport(input: Readable, output: Writable): Transport {
-  const messages: ((message: string) => void)[] = [];
+type FrameDecoder = (chunk: Buffer) => Generator<unknown, void>;
+
+function cborDecoder(): FrameDecoder {
+  let chunks: Buffer[] = [];
+  let total = 0;
+  return function* (chunk) {
+    chunks.push(chunk);
+    total += chunk.length;
+    while (total >= 7) {
+      let head = chunks[0]!;
+      if (head.length < 7) {
+        head = Buffer.concat(chunks, total);
+        chunks = [head];
+      }
+      const size = cborEnvelopeSize(head);
+      if (size === undefined || total < size) return;
+      const joined = chunks.length === 1 ? head : Buffer.concat(chunks, total);
+      const rest = joined.subarray(size);
+      chunks = rest.length > 0 ? [rest] : [];
+      total = rest.length;
+      yield decodeCborMessage(joined, 0, size);
+    }
+  };
+}
+
+function jsonDecoder(): FrameDecoder {
+  let chunks: Buffer[] = [];
+  return function* (chunk) {
+    let start = 0;
+    for (let end = chunk.indexOf(0); end !== -1; end = chunk.indexOf(0, start)) {
+      const message = Buffer.concat([...chunks, chunk.subarray(start, end)]).toString('utf8');
+      chunks = [];
+      start = end + 1;
+      yield JSON.parse(message);
+    }
+    if (start < chunk.length) chunks.push(chunk.subarray(start));
+  };
+}
+
+const PIPE_FORMATS = {
+  cbor: { decoder: cborDecoder, encode: encodeCborMessage },
+  json: { decoder: jsonDecoder, encode: (message: CborMessage) => `${JSON.stringify(message)}\0` },
+} as const;
+
+export function pipeTransport(input: Readable, output: Writable, format: keyof typeof PIPE_FORMATS): Transport {
+  const messages: ((message: unknown) => void)[] = [];
   const closes: (() => void)[] = [];
-  let buffered = '';
+  const { decoder, encode } = PIPE_FORMATS[format];
+  const decode = decoder();
   let closed = false;
   const close = (): void => {
     if (closed) return;
     closed = true;
-    buffered = '';
     input.destroy();
     output.destroy();
     for (const handler of closes) handler();
   };
-  input.setEncoding('utf8');
-  input.on('data', (chunk: string) => {
-    let start = 0;
-    for (let end = chunk.indexOf('\0'); end !== -1; end = chunk.indexOf('\0', start)) {
-      const message = buffered + chunk.slice(start, end);
-      buffered = '';
-      for (const handler of messages) handler(message);
+  input.on('data', (chunk: Buffer) => {
+    const decoded = decode(chunk);
+    for (;;) {
       if (closed) return;
-      start = end + 1;
+      let next: IteratorResult<unknown, void>;
+      try {
+        next = decoded.next();
+      } catch {
+        close();
+        return;
+      }
+      if (next.done === true) return;
+      for (const handler of messages) handler(next.value);
     }
-    buffered += chunk.slice(start);
   });
   input.on('end', close);
   input.on('close', close);
@@ -59,7 +107,7 @@ export function pipeTransport(input: Readable, output: Writable): Transport {
   return {
     send(message) {
       if (closed) throw new Error('connection closed');
-      output.write(`${message}\0`);
+      output.write(encode(message));
     },
     onMessage: (handler) => void messages.push(handler),
     onClose: (handler) => void closes.push(handler),
@@ -83,8 +131,7 @@ interface Pending {
   readonly sessionId: string;
 }
 
-function readMessage(raw: string): Message | undefined {
-  const parsed: unknown = JSON.parse(raw);
+function readMessage(parsed: unknown): Message | undefined {
   if (typeof parsed !== 'object' || parsed === null) return undefined;
   const { id, method, params, result, error, sessionId } = parsed as Record<string, unknown>;
   const failure = typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : undefined;
@@ -109,14 +156,8 @@ export class Connection {
 
   constructor(private readonly transport: Transport) {
     this.root = new Session(this, '');
-    transport.onMessage((raw) => {
-      let message: Message | undefined;
-      try {
-        message = readMessage(raw);
-      } catch {
-        this.close();
-        return;
-      }
+    transport.onMessage((decoded) => {
+      const message = readMessage(decoded);
       if (message !== undefined) this.dispatch(message);
     });
     transport.onClose(() => this.handleClose());
@@ -148,7 +189,7 @@ export class Connection {
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, method, sessionId });
       try {
-        this.transport.send(JSON.stringify({ id, method, params: params ?? {}, ...(sessionId === '' ? {} : { sessionId }) }));
+        this.transport.send({ id, method, params: params ?? {}, ...(sessionId === '' ? {} : { sessionId }) });
       } catch (cause) {
         this.pending.delete(id);
         reject(cause);
@@ -256,23 +297,35 @@ export class Session {
     this.listeners.get(event)?.delete(handler);
   }
 
-  once<E extends keyof Events>(event: E, predicate?: (params: Events[E][0]) => boolean): Promise<Events[E][0]> {
+  once<E extends keyof Events>(event: E, predicate?: (params: Events[E][0]) => boolean, signal?: AbortSignal): Promise<Events[E][0]> {
     return new Promise((resolve, reject) => {
       if (this.detached || this.connection.isClosed()) {
         reject(new ProtocolError(event, this.connection.isClosed() ? 'connection closed' : 'session detached'));
         return;
       }
-      this.waiters.add(reject);
+      const settle = (): void => {
+        off();
+        this.waiters.delete(fail);
+        signal?.removeEventListener('abort', cancel);
+      };
+      const fail = (cause: unknown): void => {
+        settle();
+        reject(cause);
+      };
+      const cancel = (): void => fail(signal?.reason);
       const off = this.on(event, (params) => {
         try {
           if (predicate !== undefined && !predicate(params)) return;
-          resolve(params);
         } catch (cause) {
-          reject(cause);
+          fail(cause);
+          return;
         }
-        off();
-        this.waiters.delete(reject);
+        settle();
+        resolve(params);
       });
+      this.waiters.add(fail);
+      if (signal?.aborted) cancel();
+      else signal?.addEventListener('abort', cancel, { once: true });
     });
   }
 
