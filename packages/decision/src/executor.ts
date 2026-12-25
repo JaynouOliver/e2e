@@ -82,7 +82,7 @@ class Step {
     this.history = seedHistory(ctx);
     this.language = ctx.model as Exclude<LanguageModel, string> | undefined;
     this.canType = this.language !== undefined && ctx.target.verbs.has('type');
-    this.vision = options.vision === true;
+    this.vision = ctx.step.vision === false ? false : options.vision === true;
     this.locates = this.language !== undefined && options.model.supportedQuestionTypes.includes('score');
     this.locator = new PointLocator(ctx, (request) => this.ask(request), gates);
   }

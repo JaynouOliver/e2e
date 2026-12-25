@@ -102,6 +102,16 @@ describe('vision', () => {
     expect(JSON.stringify(requests[0])).not.toContain('checkout');
     expect(fixture.transcripts.join('\n')).not.toContain('checkout');
   });
+  it('honors an assert vision:false over the executor default vision', async () => {
+    const { model, requests } = scriptedDecision(() => ({ choice: 'holds' }));
+    const fixture = context({ kind: 'assert', tree: BUTTONS, observation: { pixels: PIXELS, path: '/checkout?step=2' }, vision: false });
+    const verdict = await decisionExecutor({ model, vision: true }).runStep(fixture.ctx);
+    expect(verdict).toMatchObject({ status: 'passed' });
+    expect(fixture.observe).toHaveBeenCalledWith({ tree: true, pixels: false });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.files).toEqual([]);
+    expect(requests[0]?.state).toMatchObject({ page: { path: '/checkout?step=2' } });
+  });
   it('sends the location beside the tree for an assert with vision true', async () => {
     const { model, requests } = scriptedDecision(() => ({ choice: 'holds' }));
     const fixture = context({ kind: 'assert', tree: BUTTONS, observation: { pixels: PIXELS, path: '/checkout?step=2' }, vision: true });
